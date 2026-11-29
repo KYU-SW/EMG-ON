@@ -1,0 +1,4 @@
+/* 페이지 기본값만 (디자인은 App.css) */
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; background: #f4f5f7; }
