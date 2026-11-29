@@ -1,0 +1,103 @@
+import { useEffect, useState } from "react";
+import { apiSession, apiSessions } from "../api";
+import type { Session } from "../api";
+import { useAuth } from "../auth/AuthContext";
+
+// 서버가 보내주는 항목 이름을 화면용 한글로 바꾸는 표입니다.
+// 실제 응답의 항목 이름을 확인한 뒤 여기에 추가하거나 수정하세요.
+const LABELS: Record<string, string> = {
+  created_at: "측정 시각",
+  started_at: "측정 시각",
+  source: "측정 방식",
+  load_kg: "덤벨 무게(kg)",
+  reps: "반복 횟수",
+  valid_reps: "유효 반복",
+  completion_rate: "운동 수행률",
+  mean_contraction_s: "평균 수축시간(초)",
+  mean_relaxation_s: "평균 이완시간(초)",
+};
+
+const HIDDEN = new Set(["id", "user_id"]);
+
+function formatValue(v: unknown): string {
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : v.toFixed(2);
+  if (typeof v === "boolean") return v ? "예" : "아니오";
+  if (Array.isArray(v)) return `${v.length}개`;
+  return String(v);
+}
+
+function rows(s: Session) {
+  return Object.entries(s).filter(
+    ([k, v]) => !HIDDEN.has(k) && v !== null && (typeof v !== "object" || Array.isArray(v))
+  );
+}
+
+function Detail({ session }: { session: Session }) {
+  return (
+    <dl className="my-dl">
+      {rows(session).map(([k, v]) => (
+        <div key={k} className="my-dl-row">
+          <dt>{LABELS[k] ?? k}</dt>
+          <dd>{formatValue(v)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export default function RecordsPage() {
+  const { user } = useAuth();
+  const [items, setItems] = useState<Session[] | null>(null);
+  const [error, setError] = useState("");
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [detail, setDetail] = useState<Session | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    apiSessions(user.id)
+      .then((d) => !cancelled && setItems(d))
+      .catch((e: Error) => !cancelled && setError(e.message));
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  async function toggle(id: number) {
+    if (openId === id) {
+      setOpenId(null);
+      setDetail(null);
+      return;
+    }
+    setOpenId(id);
+    setDetail(null);
+    try {
+      setDetail(await apiSession(id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "기록을 불러오지 못했어요.");
+    }
+  }
+
+  return (
+    <section className="my-stack">
+      <h2 className="my-title">운동 기록</h2>
+      {error && <p className="my-error" role="alert">{error}</p>}
+      {!items && !error && <p className="my-muted">불러오는 중…</p>}
+      {items && items.length === 0 && (
+        <p className="my-muted">아직 기록이 없어요. 운동 탭에서 측정을 시작해 보세요.</p>
+      )}
+
+      {items?.map((s) => (
+        <article key={s.id} className="my-card">
+          <button className="my-row-btn" type="button" onClick={() => toggle(s.id)}>
+            <span>기록 #{s.id}</span>
+            <span className="my-muted">
+              {formatValue(s.created_at ?? s.started_at ?? "")}
+            </span>
+          </button>
+          {openId === s.id && (detail ? <Detail session={detail} /> : <p className="my-muted">불러오는 중…</p>)}
+        </article>
+      ))}
+    </section>
+  );
+}
