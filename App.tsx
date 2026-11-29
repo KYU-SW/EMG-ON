@@ -22,14 +22,24 @@ import type { Plan, SessionResult, FeedbackItem, VideoCard, Tone, GeneralKind } 
 
 type View = "before" | "live" | "result";
 
-// 사용자 종류: 재활(팔/다리) 또는 일반(유산소/근력)
-type Mode = "arm" | "leg" | "cardio" | "strength";
+// 시뮬레이터 서버 주소 (센서가 생기면 진짜 백엔드 주소로 바꾸면 된다)
+const SIM_SERVER = "http://localhost:8000";
+const SCENARIO_LIST: { id: string; label: string }[] = [
+  { id: "normal", label: "목표대로 수행" },
+  { id: "short_rest", label: "이완 시간이 짧음" },
+  { id: "few_reps", label: "목표 횟수의 절반도 못 함" },
+  { id: "fatigue", label: "후반에 힘이 줄어듦" },
+  { id: "weak", label: "힘이 안 들어간 반복이 섞임" },
+  { id: "mixed", label: "횟수 부족 + 이완 짧음 + 후반 감소" },
+];
+
+// 사용자 종류: 재활(팔) 또는 일반(유산소/근력)  ※ 다리는 팀 결정으로 제외
+type Mode = "arm" | "cardio" | "strength";
 const isGeneral = (m: Mode): m is GeneralKind => m === "cardio" || m === "strength";
 
 // 재활 운동 정보
-const REHAB: Record<"arm" | "leg", { exercise: string; name: string; muscle: string }> = {
+const REHAB: Record<"arm", { exercise: string; name: string; muscle: string }> = {
   arm: { exercise: "biceps_curl", name: "팔꿈치 굽히기", muscle: "상완이두근" },
-  leg: { exercise: "calf_raise", name: "발뒤꿈치 들기", muscle: "비복근(종아리)" },
 };
 
 export default function App() {
@@ -49,8 +59,6 @@ export default function App() {
   // ----- 운동 계획 (사용자가 전문가 지시대로 입력하는 값) -----
   const [targetReps, setTargetReps] = useState(10);
   const [targetHold, setTargetHold] = useState(2);
-  const [allowIncrease, setAllowIncrease] = useState(true);
-  const [maxReps, setMaxReps] = useState(15);
 
   // ----- 측정 결과 (나중에 백엔드에서 받을 값) -----
   const [validReps, setValidReps] = useState(8);
@@ -59,21 +67,64 @@ export default function App() {
   const [earlyActivation, setEarlyActivation] = useState(70);
   const [lateActivation, setLateActivation] = useState(45);
 
+  // ----- 시뮬레이터 서버 (센서 대신) -----
+  const [source, setSource] = useState<"real" | "synthetic">("real");
+  const [subject, setSubject] = useState(1);
+  const [load, setLoad] = useState(0);
+  const [scenarioId, setScenarioId] = useState("normal");
+  const [seed, setSeed] = useState(1);
+  const [simHolds, setSimHolds] = useState<number[] | null>(null);
+  const [simMsg, setSimMsg] = useState("");
+
+  // 서버(시뮬레이터)에서 한 세션을 받아와 아래 측정 결과 칸을 채운다.
+  // 서버에서 받는 값의 키 이름은 recommend.ts 의 SessionResult 와 같다.
+  async function runSimulation() {
+    setSimMsg("가져오는 중...");
+    try {
+      const res = await fetch(`${SIM_SERVER}/api/simulate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          source === "real"
+            ? { source, subject, load }
+            : { source, exercise: "biceps_curl", scenario: scenarioId, seed },
+        ),
+      });
+      if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+      const data = await res.json();
+      const r: SessionResult = data.result;
+      setValidReps(r.validReps);
+      setAvgHold(r.avgHold);
+      setAvgRest(r.avgRest);
+      setEarlyActivation(r.earlyActivation);
+      setLateActivation(r.lateActivation);
+      setSimHolds(r.holds);
+      setSimMsg(
+        data.source === "real"
+          ? `공개 데이터 ${subject}번 사람, ${load}g: 실제 ${data.check.angle_reps}회 중 ${data.check.matched}회 검출`
+          : `합성 신호: ${data.check.attempts}회 시도 → ${r.validReps}회 검출`,
+      );
+      setView("result");
+    } catch (e) {
+      setSimMsg("서버에 연결하지 못했어요. 서버를 켰는지 확인하세요. (uvicorn server:app --port 8000)");
+    }
+  }
+
   // ----- 실시간 측정 화면 -----
   const [contraction, setContraction] = useState(true);
   const [holdSec, setHoldSec] = useState(1.2);
   const [restSec, setRestSec] = useState(1.5);
 
-  const rehab = REHAB[mode === "leg" ? "leg" : "arm"];
+  const rehab = REHAB.arm;
   const plan: Plan = {
     exercise: rehab.exercise,
     exerciseName: rehab.name,
     muscleName: rehab.muscle,
-    targetReps, targetHold, allowIncrease, maxReps,
+    targetReps, targetHold,
   };
   const result: SessionResult = {
     validReps,
-    holds: makeHolds(validReps, avgHold),
+    holds: simHolds && simHolds.length === validReps ? simHolds : makeHolds(validReps, avgHold),
     avgHold, avgRest, earlyActivation, lateActivation,
   };
 
@@ -190,11 +241,6 @@ export default function App() {
             <div className="metrics">
               <Metric label="목표 반복" value={`${targetReps}회`} />
               <Metric label="목표 수축시간" value={`${targetHold}초`} />
-              <Metric
-                label="목표 늘리기"
-                value={allowIncrease ? "허용" : "유지"}
-                note={allowIncrease ? `최대 ${maxReps}회까지` : "전문가와 상의 후 변경"}
-              />
             </div>
 
             <section className="card">
@@ -273,20 +319,6 @@ export default function App() {
               <h2 className="card-title">다음 운동 추천</h2>
               <p className="card-text">{next.message}</p>
 
-              <div className="goals">
-                <div className="goal">
-                  <span>다음 목표 반복</span>
-                  <b>
-                    {next.changed && next.reps !== targetReps && <s>{targetReps}</s>}
-                    {next.reps}회
-                  </b>
-                </div>
-                <div className="goal">
-                  <span>다음 목표 수축시간</span>
-                  <b>{next.hold}초</b>
-                </div>
-              </div>
-
               <VideoSet cards={videos} />
 
               <button className="btn" disabled title="기록 화면은 다른 팀원 담당">저장된 기록 확인</button>
@@ -314,11 +346,47 @@ export default function App() {
           </fieldset>
 
           <fieldset>
+            <legend>시뮬레이터 서버 (센서 대신)</legend>
+            <label>
+              데이터{" "}
+              <select value={source} onChange={(e) => setSource(e.target.value as "real" | "synthetic")}>
+                <option value="real">공개 실측 데이터 (건강한 성인 10명)</option>
+                <option value="synthetic">합성 신호 (피드백 경우별 시나리오)</option>
+              </select>
+            </label>
+            {source === "real" ? (
+              <>
+                <NumberInput label="사람 번호(1~10)" value={subject} onChange={(v) => setSubject(Math.min(10, Math.max(1, Math.round(v))))} />
+                <label>
+                  무게{" "}
+                  <select value={load} onChange={(e) => setLoad(Number(e.target.value))}>
+                    <option value={0}>없음</option>
+                    <option value={1360}>1360 g (3 lb)</option>
+                    <option value={2270}>2270 g (5 lb)</option>
+                  </select>
+                </label>
+              </>
+            ) : (
+              <>
+                <label>
+                  시나리오{" "}
+                  <select value={scenarioId} onChange={(e) => setScenarioId(e.target.value)}>
+                    {SCENARIO_LIST.map((sc) => (
+                      <option key={sc.id} value={sc.id}>{sc.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <NumberInput label="사람 번호(seed)" value={seed} onChange={setSeed} />
+              </>
+            )}
+            <button type="button" onClick={runSimulation}>시뮬레이션 실행</button>
+            {simMsg && <p>{simMsg}</p>}
+          </fieldset>
+
+          <fieldset>
             <legend>운동 계획</legend>
             <NumberInput label="목표 횟수" value={targetReps} onChange={setTargetReps} />
             <NumberInput label="목표 유지시간(초)" value={targetHold} onChange={setTargetHold} step={0.1} />
-            <CheckInput label="목표 늘리기 허용" checked={allowIncrease} onChange={setAllowIncrease} />
-            <NumberInput label="최대 횟수" value={maxReps} onChange={setMaxReps} />
           </fieldset>
 
           <fieldset>
@@ -349,7 +417,7 @@ export default function App() {
 // ----- 사용자 종류 고르기 -----
 function ModePicker(props: { mode: Mode; onChange: (m: Mode) => void }) {
   const groups: { label: string; items: { m: Mode; text: string }[] }[] = [
-    { label: "재활", items: [{ m: "arm", text: "팔" }, { m: "leg", text: "다리" }] },
+    { label: "재활", items: [{ m: "arm", text: "팔" }] },
     { label: "일반 사용자", items: [{ m: "cardio", text: "유산소" }, { m: "strength", text: "근력" }] },
   ];
   return (
@@ -576,6 +644,8 @@ function VideoSet({ cards }: { cards: VideoCard[] }) {
           {[main.video.channel, main.video.minutes > 0 ? `${main.video.minutes}분` : ""].filter(Boolean).join(", ")}
         </p>
         <p className="vreason">{main.reason}</p>
+        {/* 영상이 앱 안에서 안 나올 때(재생 금지 설정 등) 유튜브로 바로 가는 링크 */}
+        <a className="vopen" href={main.video.url} target="_blank" rel="noreferrer">유튜브에서 보기</a>
         {main.level && <p className="vlevel"><b>{main.level}</b> {main.why}</p>}
       </div>
 

@@ -12,7 +12,7 @@
 // 를 만들어 준다.
 //
 // 사용자 종류
-//   - 재활: 팔(팔꿈치 굽히기) / 다리(무릎 펴기) → 위 1~5번
+//   - 재활: 팔(팔꿈치 굽히기) → 위 1~5번  (다리는 팀 결정으로 제외)
 //   - 일반: 유산소(10~60분) / 근력(10~30분), 10분 단위로 사용자가 직접 고름 → 6번
 //
 // 원칙 (보고서 9장): 진단·판정 표현(정상/비정상, 좋음/나쁨, 피로, 근력 저하)은 쓰지 않고
@@ -28,8 +28,6 @@ export type Plan = {
   muscleName: string;     // 측정 근육 이름
   targetReps: number;     // 목표 반복 횟수
   targetHold: number;     // 목표 수축 유지시간(초)
-  allowIncrease: boolean; // 목표를 늘려도 되는지 (전문가 지시대로 입력)
-  maxReps: number;        // 늘려도 될 때 최대 몇 회까지
 };
 
 export type SessionResult = {
@@ -66,7 +64,7 @@ export type VideoPick = { slot: Slot; level: Level; why: string };
 export type Video = { title: string; url: string; minutes: number; channel: string };
 
 export type ExerciseVideos = {
-  part: string;                       // 부위 이름 (팔, 다리)
+  part: string;                       // 부위 이름 (팔)
   warmup: Video;                      // 운동 전: 준비운동
   sensor: Video;                      // 운동 전: 센서 붙이기
   slots: Record<Slot, Record<Level, Video>>; // 운동 후: 자리 3개 x 단계 2개
@@ -78,7 +76,7 @@ export type ExerciseVideos = {
 //    - 링크·제목·채널은 따옴표 안만 바꾸면 된다.
 //    - minutes는 영상 보고 실제 길이(분)로 채우기. 0이면 화면에 안 보임.
 //    - channel이 ""인 건 채널 이름을 아직 확인 못 한 영상. 직접 보고 채우기.
-//    - 운동을 추가하려면 knee_extension 덩어리를 통째로 복사해서 이름만 바꾸면 된다.
+//    - 운동을 추가하려면 biceps_curl 덩어리를 통째로 복사해서 이름만 바꾸면 된다.
 // ---------------------------------------------------------
 const yt = (id: string) => `https://www.youtube.com/watch?v=${id}`;
 
@@ -111,33 +109,6 @@ export const VIDEOS: Record<string, ExerciseVideos> = {
     cooldown: { title: "운동 후 마무리 스트레칭",             url: yt("X8t6C07BJ80"), minutes: 0, channel: "" }, // 채널 확인 필요
   },
 
-  // ===================== 재활: 다리 (무릎 펴기) =====================
-  knee_extension: {
-    part: "다리",
-    // ===== 운동 전 =====
-    warmup: { title: "운동 전 몸풀기 전신 스트레칭",       url: yt("o1LHlczB8Jg"), minutes: 10, channel: "" }, // 채널 확인 필요
-    sensor: { title: "아두이노 근전도 센서 사용해 보기",    url: yt("2Bs195Hre5k"), minutes: 0, channel: "" },  // 채널 확인 필요
-
-    // ===== 운동 후 =====
-    slots: {
-      // 수축이 적게 기록됐을 때
-      form: {
-        basic: { title: "대퇴사두근 강화 운동법 따라 하기",     url: yt("_J--WO7LCzw"), minutes: 0, channel: "시화병원" },
-        easy:  { title: "누워서 하는 대퇴사두근 운동",          url: yt("tu2wW8nEl9Y"), minutes: 0, channel: "" }, // 채널 확인 필요
-      },
-      // 수축 사이 쉬는 시간이 짧을 때 (팔과 같은 영상)
-      rhythm: {
-        basic: { title: "근력 운동할 때 호흡하는 법",           url: yt("Pw2SB3yJIkA"), minutes: 0, channel: "키다리형" },
-        easy:  { title: "힘주기와 힘빼기 연습 (점진적 근육 이완법)", url: yt("WNEFsdPxBZM"), minutes: 0, channel: "" }, // 채널 확인 필요
-      },
-      // 후반으로 갈수록 활성도가 낮아질 때
-      stretch: {
-        basic: { title: "서서 하는 대퇴사두근 스트레칭",        url: yt("Aq0LY0i3ILg"), minutes: 0, channel: "삼성서울병원" },
-        easy:  { title: "대퇴사두근 스트레칭 기본",             url: yt("utTTwWDEOjs"), minutes: 0, channel: "" }, // 채널 확인 필요
-      },
-    },
-    cooldown: { title: "운동 후 마무리 스트레칭",              url: yt("X8t6C07BJ80"), minutes: 0, channel: "" }, // 채널 확인 필요
-  },
 };
 
 // ---------------------------------------------------------
@@ -272,31 +243,21 @@ export function sessionFeedback(result: SessionResult, plan: Plan): FeedbackItem
 }
 
 // ---------------------------------------------------------
-// 5. 다음 세션 안내 (계획 범위 안에서만 말한다)
+// 5. 다음 세션 안내 (목표는 바꾸지 않고 안내만 한다)
 // ---------------------------------------------------------
 export type NextSession = {
-  reps: number;     // 다음 목표 횟수
-  hold: number;     // 다음 목표 유지시간(초)
-  changed: boolean; // 오늘 계획과 달라졌는지
-  message: string;  // 화면에 보여줄 안내 문장
+  reps: number;    // 다음 목표 횟수 (오늘과 같음)
+  hold: number;    // 다음 목표 유지시간(초) (오늘과 같음)
+  message: string; // 화면에 보여줄 안내 문장
 };
 
 export function nextSession(result: SessionResult, plan: Plan): NextSession {
-  const { targetReps, targetHold, allowIncrease, maxReps } = plan;
+  const { targetReps, targetHold } = plan;
   const metToday = result.validReps >= targetReps && result.avgHold >= targetHold;
-  const same = { reps: targetReps, hold: targetHold, changed: false };
+  const same = { reps: targetReps, hold: targetHold };
 
-  if (!allowIncrease) {
-    return { ...same, message: "지금 계획대로 이어가세요. 계획을 바꾸고 싶다면 담당 전문가와 상의하세요." };
-  }
-  if (metToday && targetReps >= maxReps) {
-    return { ...same, message: `설정해 둔 최대 횟수(${maxReps}회)에 도달했어요. 이후 계획은 담당 전문가와 상의하세요.` };
-  }
   if (metToday) {
-    return {
-      reps: targetReps + 1, hold: targetHold, changed: true,
-      message: `오늘 목표를 모두 채웠어요. 한 번 더 늘려 볼 수 있어요. (설정한 최대 ${maxReps}회 이내)`,
-    };
+    return { ...same, message: "오늘 목표를 모두 채웠어요. 같은 목표로 꾸준히 이어가 보세요." };
   }
   return { ...same, message: "오늘과 같은 목표로 한 번 더 해 보세요." };
 }
@@ -383,7 +344,7 @@ export const GENERAL_VIDEOS: Record<GeneralKind, Record<number, Video>> = {
   },
   strength: {
     10: { title: "10분 기본 전신 근력 운동",               url: yt("21iOcDfoOGg"), minutes: 10, channel: "" }, // 채널 확인 필요
-    20: { title: "초보자를 위한 20분 전신 운동 (장비 없음)", url: yt("4rkI714pWxI"), minutes: 20, channel: "" }, // 채널 확인 필요
+    20: { title: "20분 전신 근력 맨몸 홈트",               url: yt("xwSjtogamWo"), minutes: 20, channel: "고민수" }, // 이전 영상은 외부 재생 금지라 교체
     30: { title: "전신 서킷 30분",                         url: yt("XjHc3Uj23bU"), minutes: 30, channel: "" }, // 채널 확인 필요
   },
 };
