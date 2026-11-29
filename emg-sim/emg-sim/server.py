@@ -53,7 +53,9 @@ except ImportError:
 app = FastAPI(title="EMG:ON server")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],  # Vite 개발 서버
+    # 내 컴퓨터(localhost)에서 여는 화면이면 포트 번호와 상관없이 허용
+    # (5173 이 이미 쓰이고 있으면 Vite 가 5174, 5175 … 로 열리기 때문)
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_methods=["*"], allow_headers=["*"],
 )
 
