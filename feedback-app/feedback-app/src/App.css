@@ -447,3 +447,18 @@ html body #root {
 .gen-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .btn-sub { background: var(--card); color: var(--brand); border: 1.5px solid var(--brand); }
 .btn-sub:hover { filter: none; background: var(--bg); }
+
+/* ===== 로그인 · 기록 · 내 정보 화면(김지연)을 이 앱 디자인에 맞춤 ===== */
+.app .my-title { font-size: 26px; font-weight: 800; letter-spacing: -0.5px; color: var(--ink); }
+.app .my-muted { color: var(--muted); }
+.app .my-card { background: var(--card); border: 1px solid var(--line); border-radius: 22px; padding: 22px 24px; }
+.app .my-narrow { max-width: none; }
+.app .my-field { color: var(--muted); font-size: 15px; }
+.app .my-field input { font-size: 16px; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.app .my-btn { background: var(--brand); border-radius: 14px; font-size: 16px; }
+.app .my-btn-ghost { background: var(--card); color: var(--brand); border: 1.5px solid var(--brand); }
+.app .my-link { color: var(--brand); }
+.app .my-error { color: var(--check); }
+.app .my-row-btn { color: var(--ink); font-size: 16px; }
+.app .my-dl-row dt { color: var(--muted); }
+.app .my-dl-row dd { color: var(--ink); }

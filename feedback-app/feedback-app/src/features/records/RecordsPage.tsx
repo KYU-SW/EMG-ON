@@ -6,24 +6,38 @@ import { useAuth } from "../auth/AuthContext";
 // 서버가 보내주는 항목 이름을 화면용 한글로 바꾸는 표입니다.
 // 실제 응답의 항목 이름을 확인한 뒤 여기에 추가하거나 수정하세요.
 const LABELS: Record<string, string> = {
-  created_at: "측정 시각",
-  started_at: "측정 시각",
+  date: "측정 시각",
+  exercise: "운동",
   source: "측정 방식",
-  load_kg: "덤벨 무게(kg)",
-  reps: "반복 횟수",
-  valid_reps: "유효 반복",
-  completion_rate: "운동 수행률",
-  mean_contraction_s: "평균 수축시간(초)",
-  mean_relaxation_s: "평균 이완시간(초)",
+  targetReps: "목표 횟수",
+  targetHold: "목표 수축시간(초)",
+  validReps: "유효 반복",
+  completionRate: "운동 수행률(%)",
+  avgHold: "평균 수축시간(초)",
+  avgRest: "평균 이완시간(초)",
+  earlyActivation: "초반 활성도(%)",
+  lateActivation: "후반 활성도(%)",
+  holds: "수축 횟수",
 };
 
-const HIDDEN = new Set(["id", "user_id"]);
+// 서버 값(영어)을 화면용 한글로 바꾸는 표
+const VALUE_LABELS: Record<string, string> = {
+  biceps_curl: "팔꿈치 굽히기",
+  real: "시뮬레이터(공개 실측 데이터)",
+  synthetic: "시뮬레이터(합성 신호)",
+  serial: "센서(Arduino)",
+};
+
+// 같은 값이 다른 이름으로 한 번 더 오는 항목, 내부용 항목은 숨김
+const HIDDEN = new Set(["id", "user_id", "userId", "reps", "avgContraction", "repDetails"]);
 
 function formatValue(v: unknown): string {
   if (typeof v === "number") return Number.isInteger(v) ? String(v) : v.toFixed(2);
   if (typeof v === "boolean") return v ? "예" : "아니오";
   if (Array.isArray(v)) return `${v.length}개`;
-  return String(v);
+  const t = String(v);
+  if (/^\d{4}-\d{2}-\d{2}T/.test(t)) return t.replace("T", " ").slice(0, 16);   // 날짜: 2026-11-29 18:00
+  return VALUE_LABELS[t] ?? t;
 }
 
 function rows(s: Session) {
@@ -92,7 +106,7 @@ export default function RecordsPage() {
           <button className="my-row-btn" type="button" onClick={() => toggle(s.id)}>
             <span>기록 #{s.id}</span>
             <span className="my-muted">
-              {formatValue(s.created_at ?? s.started_at ?? "")}
+              {formatValue(s.date ?? s.created_at ?? s.started_at ?? "")}
             </span>
           </button>
           {openId === s.id && (detail ? <Detail session={detail} /> : <p className="my-muted">불러오는 중…</p>)}

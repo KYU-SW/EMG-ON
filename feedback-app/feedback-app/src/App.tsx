@@ -5,7 +5,13 @@
 // 주소 뒤에 ?dev 를 붙이면(http://localhost:5173/?dev) 개발용 "테스트 값 바꾸기"가 나온다.
 // =========================================================
 import { useEffect, useRef, useState } from "react";
-import { SERVER, ensureUser, useLiveSession } from "./useLiveSession";
+import { SERVER, useLiveSession } from "./useLiveSession";
+// 로그인 · 기록 · 내 정보 화면 (김지연 담당, features 폴더)
+import { useAuth } from "./features/auth/AuthContext";
+import LoginPage from "./features/auth/LoginPage";
+import RecordsPage from "./features/records/RecordsPage";
+import ProfilePage from "./features/profile/ProfilePage";
+import "./features/features.css";
 import type { SignalState } from "./useLiveSession";
 import "./App.css";
 import {
@@ -23,7 +29,7 @@ import {
 } from "./recommend";
 import type { Plan, SessionResult, FeedbackItem, VideoCard, Tone, GeneralKind } from "./recommend";
 
-type View = "before" | "live" | "result";
+type View = "before" | "live" | "result" | "records" | "profile";
 
 // 개발용 화면은 주소에 ?dev 가 있을 때만
 const DEV = (() => {
@@ -62,6 +68,7 @@ const REHAB: Record<"arm", { exercise: string; name: string; muscle: string }> =
 };
 
 export default function App() {
+  const auth = useAuth();
   const [view, setView] = useState<View>("before");
   const [mode, setModeRaw] = useState<Mode>("arm");
 
@@ -116,7 +123,8 @@ export default function App() {
   async function startMeasure() {
     setStartError("");
     try {
-      const userId = await ensureUser();
+      if (!auth.user) throw new Error("로그인이 필요해요.");
+      const userId = auth.user.id;                 // 로그인한 사람 이름으로 기록이 저장됨
       session.start(
         source === "real"
           ? { userId, source, subject, load, targetReps, targetHold, speed }
@@ -127,6 +135,10 @@ export default function App() {
       setStartError("서버에 연결하지 못했어요. 서버를 켰는지 확인하세요.");
     }
   }
+
+  // 로그인·로그아웃하면 운동 화면부터 다시 시작
+  const userId = auth.user?.id ?? null;
+  useEffect(() => { setView("before"); }, [userId]);
 
   // 서버가 최종 결과를 보내면 결과 화면으로
   useEffect(() => {
@@ -144,7 +156,7 @@ export default function App() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(
           source === "real"
-            ? { source, subject, load }
+            ? { source, subject, load, user_id: auth.user?.id }
             : { source, exercise: "biceps_curl", scenario: scenarioId, seed },
         ),
       });
@@ -225,18 +237,28 @@ export default function App() {
       <header className="appbar">
         <p className="logo">EMG<span>:ON</span></p>
         <nav className="tabs" aria-label="메뉴">
-          <button className="tab" disabled title="다른 팀원 담당">홈</button>
-          <button className="tab" aria-current={view !== "live" ? "page" : undefined} disabled={measuring}
-            onClick={() => setView("before")}>운동</button>
+          <button className="tab" aria-current={["before", "result"].includes(view) ? "page" : undefined}
+            disabled={measuring || !auth.user} onClick={() => setView("before")}>운동</button>
           <button className="tab" aria-current={view === "live" ? "page" : undefined}
             disabled={!measuring && !(isGeneral(mode) && genActive)}
             title="측정을 시작하면 열려요" onClick={() => setView("live")}>실시간 측정</button>
-          <button className="tab" disabled title="다른 팀원 담당">기록</button>
-          <button className="tab" disabled title="다른 팀원 담당">내 정보</button>
+          <button className="tab" aria-current={view === "records" ? "page" : undefined}
+            disabled={measuring || !auth.user} onClick={() => setView("records")}>기록</button>
+          <button className="tab" aria-current={view === "profile" ? "page" : undefined}
+            disabled={measuring || !auth.user} onClick={() => setView("profile")}>내 정보</button>
         </nav>
       </header>
 
       <main className="page">
+        {/* =================== 로그인 (김지연) =================== */}
+        {auth.loading && <p className="card-text">불러오는 중…</p>}
+        {!auth.loading && !auth.user && <LoginPage />}
+
+        {!auth.loading && auth.user && <>
+        {/* =================== 기록 · 내 정보 (김지연) =================== */}
+        {view === "records" && <RecordsPage />}
+        {view === "profile" && <ProfilePage />}
+
         {/* =================== 운동 (시작 전): 사용자 종류 고르기 =================== */}
         {view === "before" && (
           <section className="card">
@@ -458,7 +480,12 @@ export default function App() {
               {session.sessionId !== null && (
                 <p className="saved">이번 측정은 기록 {session.sessionId}번으로 저장됐어요.</p>
               )}
-              <button className="btn" onClick={() => { session.reset(); setView("before"); }}>다시 측정하기</button>
+              <div className="gen-actions">
+                <button className="btn" onClick={() => { session.reset(); setView("before"); }}>다시 측정하기</button>
+                {session.sessionId !== null && (
+                  <button className="btn btn-sub" onClick={() => setView("records")}>기록에서 보기</button>
+                )}
+              </div>
             </section>
           </>
         )}
@@ -539,6 +566,7 @@ export default function App() {
           </fieldset>
 
         </details>}
+        </>}
       </main>
     </div>
   );
