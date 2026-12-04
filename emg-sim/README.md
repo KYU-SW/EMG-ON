@@ -1,10 +1,10 @@
 # EMG:ON 백엔드 (센서 수신 · 서버 · DB)
 
-센서가 없으므로 "센서 + Arduino + 분석 서버" 역할을 대신한다.
+실제 센서가 아직 준비되지 않아 "센서 + Arduino + 분석 서버" 입력을 공개 데이터 재생으로 대체한다.
 **공개 실측 데이터**(Zenodo EMG elbow dataset, 건강한 성인 10명의 상완이두근, 팔꿈치 굽히기)를 센서처럼 흘려보내고,
 분석 결과를 프론트(recommend.ts)가 받는 모양 그대로 돌려준다.
 
-진짜 센서가 생기면 데이터 입력 부분만 Serial 읽기로 바꾸면 되고, 분석(`emg_sim/analysis.py`), 서버(`server.py`), 프론트는 그대로 쓴다.
+Arduino 스케치와 Serial 입력 경로도 포함하지만, 실제 센서 연결은 아직 검증하지 않았다.
 
 ## 데이터 출처
 Toro-Ossaba & Tejada (2023), *EMG elbow dataset*, Zenodo, https://zenodo.org/records/7946782 — CC BY 4.0
@@ -19,7 +19,7 @@ Toro-Ossaba & Tejada (2023), *EMG elbow dataset*, Zenodo, https://zenodo.org/rec
 | 서버 | server.py | REST + WebSocket |
 | DB | emg_sim/db.py → emg_on.db | 사용자, 개인 기준값, 세션, 반복별 기록 (SQLite) |
 
-센서가 생기면: emg_reader.ino 업로드 → WebSocket 주소에 `source=serial&port=COM3` (포트 이름은 Arduino IDE 에서 확인)
+실물 시험 전 확인 사항: `emg_reader.ino` 는 A0 입력을 전제로 한다. 보드, 센서 출력 범위, 전극 부착 조건에 따라 입력 회로와 안전성을 먼저 확인해야 한다. Serial 포트 예시는 Windows `COM3`, macOS `/dev/tty.usbmodem1101` 이다.
 
 ## 분석 흐름
 신호(1 kHz) → 20~450 Hz 필터 → 200 ms RMS 포락선 → 개인별 기준값
@@ -31,8 +31,11 @@ Toro-Ossaba & Tejada (2023), *EMG elbow dataset*, Zenodo, https://zenodo.org/rec
     pip install -r requirements.txt
     python -m uvicorn server:app --port 8000
 
-프론트: `frontend/App.tsx` 를 feedback-app 의 `src/App.tsx` 에 덮어쓰고 평소처럼 `npm run dev`.
-화면 맨 아래 "테스트 값 바꾸기 → 시뮬레이터 서버" 에서 데이터(공개 실측 / 합성), 사람 번호, 무게를 고르고 "시뮬레이션 실행".
+프론트는 저장소 루트의 별도 터미널에서 실행한다.
+    cd feedback-app/feedback-app
+    npm install
+    npm run dev
+브라우저에서 http://localhost:5173/?dev 를 열어 공개 데이터/합성 신호, 사람 번호, 무게를 선택하고 시뮬레이션할 수 있다.
 
 ## 검증 (공개 데이터)
     python eval_real.py "압축 푼 EMG elbow dataset 폴더"
