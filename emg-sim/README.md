@@ -27,6 +27,7 @@ Toro-Ossaba & Tejada (2023), *EMG elbow dataset*, Zenodo, https://zenodo.org/rec
 → SessionResult { validReps, holds, avgHold, avgRest, earlyActivation, lateActivation }
 
 ## 실행 (Windows, cmd)
+저장소 루트에서 실행:
     cd emg-sim
     pip install -r requirements.txt
     python -m uvicorn server:app --port 8000
@@ -38,9 +39,13 @@ Toro-Ossaba & Tejada (2023), *EMG elbow dataset*, Zenodo, https://zenodo.org/rec
 브라우저에서 http://localhost:5173/?dev 를 열어 공개 데이터/합성 신호, 사람 번호, 무게를 선택하고 시뮬레이션할 수 있다.
 
 ## 검증 (공개 데이터)
+저장소 루트에서 실행:
+    cd emg-sim
     python eval_real.py "압축 푼 EMG elbow dataset 폴더"
 정답은 EMG가 아니라 팔꿈치 각도로 센 반복 횟수. 설정값은 train 측정으로만 고르고, 결과는 test 측정(30개)으로 보고.
-결과: docs/real_eval.txt, 그림: docs/real_data_detection.png
+결과: `emg-sim/docs/real_eval.txt`, 그림: `emg-sim/docs/real_data_detection.png`
+- test 30개(10명 × 3개 부하): F1 0.968, 반복 수 정확히 일치 67%, 평균 절대 오차 0.63회
+- test는 train과 같은 참가자의 별도 측정입니다. 처음 보는 사용자에 대한 일반화나 실제 센서 성능을 입증하지 않습니다.
 
 ## 합성 신호 (보조)
 공개 데이터에 없는 경우(후반 힘 빠짐 등)를 보여주기 위한 시나리오.
@@ -49,6 +54,10 @@ normal / short_rest / few_reps / fatigue / weak / mixed. 확인: `python run_che
 ## API
 | 요청 | 하는 일 |
 |---|---|
+| POST /api/auth/signup {login_id, password, name} | 회원가입 후 로그인 |
+| POST /api/auth/login {login_id, password} | 로그인 후 토큰 반환 |
+| GET /api/auth/me (Bearer 토큰) | 로그인 사용자 확인 |
+| POST /api/auth/logout (Bearer 토큰) | 로그아웃 |
 | POST /api/users {name} / GET /api/users | 사용자 만들기 / 목록 |
 | WS /ws/session?user_id=1&source=real&subject=3&load=1360 | 실시간 측정 (끝나면 DB 저장). 화면에서 {"type":"stop"} 보내면 종료 |
 | POST /api/simulate | 한 세션을 한 번에 분석 (user_id 주면 저장) |
@@ -57,4 +66,6 @@ normal / short_rest / few_reps / fatigue / weak / mixed. 확인: `python run_che
 | GET /api/real/trials, GET /api/scenarios | 공개 데이터 / 합성 시나리오 목록 |
 
 ## 확인
+저장소 루트에서 실행:
+    cd emg-sim
     python test_backend.py   # 사용자 → 분석 → 실시간 → DB 저장 → 기록 조회까지 한 번에

@@ -6,9 +6,9 @@ from emg_sim.real_data import RealStore, angle_reps, FS_REAL
 from emg_sim.analysis import EmgAnalyzer
 
 R = RealStore("data/elbow_biceps.npz")
-cases = [(3, 1360, "잘 맞는 예"), (8, 2270, "일부 놓친 예"), (5, 1360, "쉬지 않고 이어서 해 반복이 합쳐진 예")]
+cases = [(3, 1360), (8, 2270), (5, 1360)]
 fig, axs = plt.subplots(len(cases), 1, figsize=(14, 10))
-for ax, (s, L, title) in zip(axs, cases):
+for ax, (s, L) in zip(axs, cases):
     t = R.trial(s, L, "test"); an = EmgAnalyzer(fs=FS_REAL, input_units="uv"); an.set_calibration(*R.cal[s])
     envs = []
     for i in range(0, len(t.emg), 100):
@@ -20,9 +20,10 @@ for ax, (s, L, title) in zip(axs, cases):
     ax2.set_ylabel("각도(도)", color="#2a6fdb")
     ax.axhline(an.cal.thr_on / ref * 100, color="#c0392b", ls="--", lw=1, label="수축 시작 기준")
     ax.axhline(an.cal.thr_off / ref * 100, color="#c0392b", ls=":", lw=1, label="수축 끝 기준")
-    for r in an.reps:
+    for r in an.final_reps():
         if r.valid: ax.axvspan(r.start, r.end, color="#2ecc71", alpha=.22, lw=0)
     truth = angle_reps(t.angle)
+    title = "잘 맞는 예" if res["validReps"] == len(truth) else ("더 많이 센 예" if res["validReps"] > len(truth) else "덜 센 예 (쉬지 않고 이어서 함)")
     for (_, pk, _) in truth: ax2.plot(pk / FS_REAL, t.angle[pk], "v", color="#2a6fdb", ms=6)
     ax.set_title(f"{title}: 사람 {s}, 무게 {L} g — 각도로 센 정답 {len(truth)}회 / EMG로 검출 {res['validReps']}회 "
                  f"(평균 수축 {res['avgHold']}초, 평균 이완 {res['avgRest']}초)", loc="left", fontsize=11)

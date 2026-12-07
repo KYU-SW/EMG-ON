@@ -66,7 +66,7 @@ def evaluate(trials, cache, cals, params, step=1):
         an, res = detect(env, base, ref, params, step=step)
         truth = angle_reps(t.angle)
         # step 으로 건너뛴 경우 시간은 그대로(초) 이므로 정답과 비교 가능
-        tp, fp, fn = match_reps([r for r in an.reps if r.valid], truth)
+        tp, fp, fn = match_reps(an.final_reps(), truth)
         rows.append(dict(subject=t.subject, load=t.load, part=t.part, truth=len(truth),
                          det=res["validReps"], tp=tp, fp=fp, fn=fn, result=res))
     return rows
@@ -80,23 +80,37 @@ def main():
     test = [t for t in trials if t.part == "test"]
 
     # ---- train 으로 설정값 고르기 ----
-    grid = []
-    for on, off, mn, gap in itertools.product((0.06, 0.08, 0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4),
+    # --quick: 시간이 오래 걸리는 격자 탐색을 건너뛰고 지난번에 고른 값(0.15/0.10/0.5/0.15)을 씀
+    quick = "--quick" in sys.argv
+    grid = [] if not quick else [(0, 0, Params(0.15, 0.10, 0.5, 0.15, None), {})]
+    for on, off, mn, gap in ([] if quick else itertools.product((0.06, 0.08, 0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4),
                                               (0.03, 0.05, 0.08, 0.1, 0.15, 0.2, 0.25),
                                               (0.3, 0.5, 0.7),
-                                              (0.15, 0.3, 0.5)):
+                                              (0.15, 0.3, 0.5))):
         if off >= on:
             continue
-        p = Params(on, off, mn, gap)
+        p = Params(on, off, mn, gap, None)
         sc = score(evaluate(train, cache, cals, p, step=10))
         grid.append((sc["f1"], sc["exact"], p, sc))
     grid.sort(key=lambda g: (g[0], g[1]), reverse=True)
     best = grid[0][2]
-    print("train 에서 고른 설정:", best, " (train F1 %.3f)" % grid[0][0])
+    print("train 에서 고른 설정:", best)
 
-    default = Params()
+    # ---- 긴 수축 쪼개기 배율도 train 으로만 고르기 ----
+    split_scores = []
+    for ratio in (None, 1.5, 1.6, 1.7, 1.8, 2.0, 2.5):
+        p = Params(best.on_frac, best.off_frac, best.min_active_sec, best.merge_gap_sec, ratio)
+        sc = score(evaluate(train, cache, cals, p))
+        split_scores.append((sc["f1"], sc["exact"], ratio))
+        print("  train 쪼개기 배율 %-4s: F1 %.3f, 횟수 일치 %.0f%%" % (ratio, sc["f1"], sc["exact"] * 100))
+    split_scores.sort(key=lambda g: (g[0], g[1]), reverse=True)
+    best_split = Params(best.on_frac, best.off_frac, best.min_active_sec, best.merge_gap_sec, split_scores[0][2])
+    print("train 에서 고른 쪼개기 배율:", split_scores[0][2])
+
+    default = Params(0.30, 0.20, 0.5, 0.15, None)
     out = {}
-    for name, p in (("초기 설정(시뮬레이터 기준)", default), ("train으로 고른 설정", best)):
+    for name, p in (("초기 설정(시뮬레이터 기준)", default), ("train으로 고른 설정", best),
+                    ("train으로 고른 설정 + 긴 수축 쪼개기", best_split)):
         rows = evaluate(test, cache, cals, p)
         sc = score(rows)
         out[name] = dict(params=p.__dict__, score=sc, rows=rows)
@@ -106,7 +120,7 @@ def main():
         for L in LOADS:
             s2 = score([r for r in rows if r["load"] == L])
             print("   무게 %4d g: F1 %.3f, 일치 %.0f%%, 평균오차 %.2f회" % (L, s2["f1"], s2["exact"] * 100, s2["mae"]))
-    rows = out["train으로 고른 설정"]["rows"]
+    rows = out["train으로 고른 설정 + 긴 수축 쪼개기"]["rows"]
     print("\n파일별 (test, 고른 설정): 사람 무게 | 정답 검출 | 맞음 과검출 놓침 | 평균유지 평균이완")
     for r in rows:
         res = r["result"]

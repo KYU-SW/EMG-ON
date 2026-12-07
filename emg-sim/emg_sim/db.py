@@ -11,7 +11,9 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 from datetime import datetime
+from functools import wraps
 from typing import Optional
 
 DB_PATH = os.environ.get("EMG_DB", os.path.join(os.path.dirname(os.path.dirname(__file__)), "emg_on.db"))
@@ -63,6 +65,19 @@ CREATE TABLE IF NOT EXISTS reps (                   -- 반복 1회
 """
 
 
+# 연결 하나를 여러 요청이 같이 쓰므로, 한 번에 하나씩만 DB 를 만지게 잠근다.
+# (잠그지 않으면 동시에 저장할 때 'FOREIGN KEY constraint failed' 같은 오류가 났음)
+_LOCK = threading.RLock()
+
+
+def locked(fn):
+    @wraps(fn)
+    def wrapper(*a, **k):
+        with _LOCK:
+            return fn(*a, **k)
+    return wrapper
+
+
 def now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -83,6 +98,7 @@ def connect(path: Optional[str] = None) -> sqlite3.Connection:
 
 
 # ---------- 사용자 ----------
+@locked
 def add_user(con, name: str) -> dict:
     cur = con.execute("INSERT INTO users(name, created_at) VALUES (?, ?)", (name, now()))
     con.commit()
@@ -92,11 +108,13 @@ def add_user(con, name: str) -> dict:
 PUBLIC_USER = "id, name, login_id, created_at"       # 비밀번호 관련 칸은 밖으로 내보내지 않음
 
 
+@locked
 def get_user(con, user_id: int) -> Optional[dict]:
     r = con.execute(f"SELECT {PUBLIC_USER} FROM users WHERE id=?", (user_id,)).fetchone()
     return dict(r) if r else None
 
 
+@locked
 def list_users(con) -> list:
     return [dict(r) for r in con.execute(f"SELECT {PUBLIC_USER} FROM users ORDER BY id")]
 
@@ -115,6 +133,7 @@ class AuthError(Exception):
     pass
 
 
+@locked
 def signup(con, login_id: str, password: str, name: str) -> dict:
     login_id = login_id.strip()
     if not LOGIN_ID_RE.match(login_id):
@@ -132,6 +151,7 @@ def signup(con, login_id: str, password: str, name: str) -> dict:
     return get_user(con, cur.lastrowid)
 
 
+@locked
 def login(con, login_id: str, password: str) -> tuple:
     r = con.execute("SELECT * FROM users WHERE login_id=?", (login_id.strip(),)).fetchone()
     # 아이디가 없을 때와 비밀번호가 틀릴 때 같은 문구 (어느 쪽이 틀렸는지 알려주지 않음)
@@ -143,17 +163,20 @@ def login(con, login_id: str, password: str) -> tuple:
     return token, get_user(con, r["id"])
 
 
+@locked
 def user_by_token(con, token: str) -> Optional[dict]:
     r = con.execute("SELECT user_id FROM tokens WHERE token=?", (token,)).fetchone()
     return get_user(con, r["user_id"]) if r else None
 
 
+@locked
 def logout(con, token: str):
     con.execute("DELETE FROM tokens WHERE token=?", (token,))
     con.commit()
 
 
 # ---------- 개인별 기준값 ----------
+@locked
 def save_calibration(con, user_id: int, base: float, ref: float, source: str) -> dict:
     cur = con.execute("INSERT INTO calibrations(user_id, base, ref, source, created_at) VALUES (?,?,?,?,?)",
                       (user_id, base, ref, source, now()))
@@ -161,6 +184,7 @@ def save_calibration(con, user_id: int, base: float, ref: float, source: str) ->
     return dict(con.execute("SELECT * FROM calibrations WHERE id=?", (cur.lastrowid,)).fetchone())
 
 
+@locked
 def latest_calibration(con, user_id: int, source: str) -> Optional[dict]:
     r = con.execute("SELECT * FROM calibrations WHERE user_id=? AND source=? ORDER BY id DESC LIMIT 1",
                     (user_id, source)).fetchone()
@@ -168,6 +192,7 @@ def latest_calibration(con, user_id: int, source: str) -> Optional[dict]:
 
 
 # ---------- 세션 ----------
+@locked
 def start_session(con, user_id: int, exercise: str, source: str, target_reps: int, target_hold: float) -> int:
     cur = con.execute("""INSERT INTO sessions(user_id, exercise, source, target_reps, target_hold, started_at)
                          VALUES (?,?,?,?,?,?)""", (user_id, exercise, source, target_reps, target_hold, now()))
@@ -175,6 +200,15 @@ def start_session(con, user_id: int, exercise: str, source: str, target_reps: in
     return cur.lastrowid
 
 
+@locked
+def discard_session(con, session_id: int):
+    """시작만 하고 끝나지 않은 세션 지우기 (기준값 단계에서 끊긴 경우 등)"""
+    con.execute("DELETE FROM reps WHERE session_id=?", (session_id,))
+    con.execute("DELETE FROM sessions WHERE id=? AND ended_at IS NULL", (session_id,))
+    con.commit()
+
+
+@locked
 def finish_session(con, session_id: int, result: dict, reps: list, target_reps: int):
     rate = min(100, round(result["validReps"] / target_reps * 100)) if target_reps else 0
     con.execute("""UPDATE sessions SET ended_at=?, valid_reps=?, avg_hold=?, avg_rest=?,
@@ -200,12 +234,14 @@ def _row_to_result(r) -> dict:
     }
 
 
+@locked
 def list_sessions(con, user_id: int) -> list:
     rows = con.execute("SELECT * FROM sessions WHERE user_id=? AND ended_at IS NOT NULL ORDER BY id DESC",
                        (user_id,)).fetchall()
     return [_row_to_result(r) for r in rows]
 
 
+@locked
 def get_session(con, session_id: int) -> Optional[dict]:
     r = con.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
     if not r:

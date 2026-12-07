@@ -257,10 +257,10 @@ SQLite Database
 이 결과는 **공개 데이터에 대한 오프라인 검증**이며, 실제 센서·사용자 환경의 성능이나 임상 효과를 뜻하지 않습니다.
 test에는 train과 같은 참가자의 별도 측정이 포함되므로, 처음 보는 사용자에 대한 일반화 성능도 입증하지 않습니다.
 
-상세 결과: [`real_eval.txt`](emg-sim/emg-sim/docs/real_eval.txt) ·
-재현 스크립트: [`eval_real.py`](emg-sim/emg-sim/eval_real.py)
+상세 결과: [`real_eval.txt`](emg-sim/docs/real_eval.txt) ·
+재현 스크립트: [`eval_real.py`](emg-sim/eval_real.py)
 
-![공개 test 데이터에서의 EMG 반복 검출 예시. 파랑은 팔꿈치 각도 정답, 주황은 EMG 포락선이며 세 번째 사례는 반복을 놓친 예시입니다.](emg-sim/emg-sim/docs/real_data_detection.png)
+![공개 test 데이터에서의 EMG 반복 검출 예시. 파랑은 팔꿈치 각도 정답, 주황은 EMG 포락선이며 세 번째 사례는 반복을 놓친 예시입니다.](emg-sim/docs/real_data_detection.png)
 
 위 그림은 정답·오검출·미검출 사례를 함께 보여줍니다. 모든 시험에서 같은 정확도를 보장한다는 의미는 아닙니다.
 
@@ -311,7 +311,7 @@ test에는 train과 같은 참가자의 별도 측정이 포함되므로, 처음
 
 | 폴더 | 내용 |
 |---|---|
-| `emg-sim/emg-sim` | 서버 (센서 수신 · 분석 · DB) |
+| `emg-sim` | 서버 (센서 수신 · 분석 · DB) |
 | `feedback-app/feedback-app` | 웹 화면 (로그인 · 운동 · 실시간 측정 · 결과 · 기록 · 내 정보) |
 
 ## 실행 방법 (Windows)
@@ -321,7 +321,7 @@ VS Code 터미널에서 `cmd`를 먼저 입력한 뒤 진행합니다.
 
 **1. 서버**
 
-    cd emg-sim/emg-sim
+    cd emg-sim
     pip install -r requirements.txt
     python -m uvicorn server:app --port 8000
 
