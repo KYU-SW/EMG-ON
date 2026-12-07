@@ -5,7 +5,7 @@
 // 주소 뒤에 ?dev 를 붙이면(http://localhost:5173/?dev) 개발용 "테스트 값 바꾸기"가 나온다.
 // =========================================================
 import { useEffect, useRef, useState } from "react";
-import { SERVER, useLiveSession } from "./useLiveSession";
+import { useLiveSession } from "./useLiveSession";
 // 로그인 · 기록 · 내 정보 화면 (김지연 담당, features 폴더)
 import { useAuth } from "./features/auth/AuthContext";
 import LoginPage from "./features/auth/LoginPage";
@@ -13,6 +13,7 @@ import RecordsPage from "./features/records/RecordsPage";
 import ProfilePage from "./features/profile/ProfilePage";
 import "./features/features.css";
 import type { SignalState } from "./useLiveSession";
+import { apiSimulate } from "./features/api";
 import "./App.css";
 import {
   liveFeedback,
@@ -124,11 +125,10 @@ export default function App() {
     setStartError("");
     try {
       if (!auth.user) throw new Error("로그인이 필요해요.");
-      const userId = auth.user.id;                 // 로그인한 사람 이름으로 기록이 저장됨
       session.start(
         source === "real"
-          ? { userId, source, subject, load, targetReps, targetHold, speed }
-          : { userId, source, scenario: scenarioId, seed, targetReps, targetHold, speed },
+          ? { source, subject, load, targetReps, targetHold, speed }
+          : { source, scenario: scenarioId, seed, targetReps, targetHold, speed },
       );
       setView("live");
     } catch {
@@ -151,17 +151,15 @@ export default function App() {
   async function runSimulation() {
     setSimMsg("가져오는 중...");
     try {
-      const res = await fetch(`${SERVER}/api/simulate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          source === "real"
-            ? { source, subject, load, user_id: auth.user?.id }
-            : { source, exercise: "biceps_curl", scenario: scenarioId, seed },
-        ),
-      });
-      if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
-      const data = await res.json();
+      const data = await apiSimulate<{
+        source: string;
+        result: SessionResult;
+        check: { angle_reps?: number; matched?: number; attempts?: number };
+      }>(
+        source === "real"
+          ? { source, subject, load, user_id: auth.user?.id }
+          : { source, exercise: "biceps_curl", scenario: scenarioId, seed },
+      );
       applyResult(data.result);
       setSimMsg(
         data.source === "real"

@@ -12,6 +12,7 @@
 //   error       : 한국어 안내 문구
 // =========================================================
 import { useCallback, useEffect, useRef, useState } from "react";
+import { tokenStore } from "./features/api";
 import type { SessionResult } from "./recommend";
 
 export const SERVER = "http://localhost:8000";
@@ -30,7 +31,6 @@ export type LiveNow = {
 };
 
 export type StartOptions = {
-  userId: number;
   source: "real" | "synthetic";
   subject?: number;      // real: 공개 데이터 사람 번호 1~10
   load?: number;         // real: 0 / 1360 / 2270 g
@@ -43,33 +43,6 @@ export type StartOptions = {
 
 const EMPTY: LiveNow = { reps: 0, contraction: false, holdSec: 0, restSec: 0, t: 0, signal: "ok" };
 const HISTORY = 1000;    // 그래프에 남길 점 개수 (0.01초 간격 → 10초)
-
-// ---------------------------------------------------------
-// 사용자 번호: 로그인 화면(지연)이 붙기 전까지는 '체험 사용자'를 하나 만들어 쓴다.
-// 로그인이 붙으면 로그인한 사람의 user.id 를 넘기면 된다.
-// ---------------------------------------------------------
-const USER_KEY = "emgon_user_id";
-
-export async function ensureUser(): Promise<number> {
-  let saved: number | null = null;
-  try {
-    const v = localStorage.getItem(USER_KEY);
-    saved = v ? Number(v) : null;
-  } catch { /* 저장소를 못 쓰는 환경이면 매번 새로 만든다 */ }
-  if (saved) {
-    const r = await fetch(`${SERVER}/api/sessions?user_id=${saved}`);
-    if (r.ok) return saved;                        // 서버에 아직 있는 사용자
-  }
-  const r = await fetch(`${SERVER}/api/users`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: "체험 사용자" }),
-  });
-  if (!r.ok) throw new Error("사용자를 만들지 못했어요.");
-  const u = await r.json();
-  try { localStorage.setItem(USER_KEY, String(u.id)); } catch { /* 무시 */ }
-  return u.id;
-}
 
 export function useLiveSession() {
   const [status, setStatus] = useState<LiveStatus>("idle");
@@ -101,8 +74,14 @@ export function useLiveSession() {
     setSessionId(null);
     setError("");
 
+    const token = tokenStore.get();
+    if (!token) {
+      setError("로그인이 필요해요.");
+      setStatus("error");
+      return;
+    }
+
     const q = new URLSearchParams({
-      user_id: String(o.userId),
       source: o.source,
       target_reps: String(o.targetReps),
       target_hold: String(o.targetHold),
@@ -120,6 +99,10 @@ export function useLiveSession() {
     wsRef.current = ws;
     let finished = false;
     let gotMessage = false;
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: "auth", token }));
+    };
 
     ws.onmessage = (ev) => {
       if (wsRef.current !== ws) return;                     // 예전 연결에서 온 메시지는 무시

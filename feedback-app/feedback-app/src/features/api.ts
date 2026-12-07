@@ -95,11 +95,18 @@ export async function apiLogout() {
 
 export type Session = Record<string, unknown> & { id: number };
 
-export async function apiSessions(userId: number): Promise<Session[]> {
-  const r = await request<Session[] | { sessions?: Session[] }>(`/api/sessions?user_id=${userId}`);
+export async function apiSessions(): Promise<Session[]> {
+  const r = await request<Session[] | { sessions?: Session[] }>("/api/sessions");
   return Array.isArray(r) ? r : (r.sessions ?? []);
 }
 
 export function apiSession(id: number) {
   return request<Session>(`/api/sessions/${id}`);
+}
+
+export function apiSimulate<T>(body: Record<string, unknown>): Promise<T> {
+  return request<T>("/api/simulate", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
