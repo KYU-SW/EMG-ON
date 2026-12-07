@@ -69,7 +69,7 @@ export default function RecordsPage() {
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
-    apiSessions(user.id)
+    apiSessions()
       .then((d) => !cancelled && setItems(d))
       .catch((e: Error) => !cancelled && setError(e.message));
     return () => {

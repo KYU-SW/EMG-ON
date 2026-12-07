@@ -242,8 +242,8 @@ def list_sessions(con, user_id: int) -> list:
 
 
 @locked
-def get_session(con, session_id: int) -> Optional[dict]:
-    r = con.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone()
+def get_session(con, session_id: int, user_id: int) -> Optional[dict]:
+    r = con.execute("SELECT * FROM sessions WHERE id=? AND user_id=?", (session_id, user_id)).fetchone()
     if not r:
         return None
     out = _row_to_result(r)

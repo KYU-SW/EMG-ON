@@ -58,14 +58,13 @@ normal / short_rest / few_reps / fatigue / weak / mixed. 확인: `python run_che
 | POST /api/auth/login {login_id, password} | 로그인 후 토큰 반환 |
 | GET /api/auth/me (Bearer 토큰) | 로그인 사용자 확인 |
 | POST /api/auth/logout (Bearer 토큰) | 로그아웃 |
-| POST /api/users {name} / GET /api/users | 사용자 만들기 / 목록 |
-| WS /ws/session?user_id=1&source=real&subject=3&load=1360 | 실시간 측정 (끝나면 DB 저장). 화면에서 {"type":"stop"} 보내면 종료 |
-| POST /api/simulate | 한 세션을 한 번에 분석 (user_id 주면 저장) |
-| GET /api/sessions?user_id=1 | 운동 기록 목록 (기록 화면 SessionRecord 키 포함) |
-| GET /api/sessions/{id} | 기록 1개 + 반복별 수축시간 |
+| WS /ws/session?source=real&subject=3&load=1360 | 연결 후 첫 메시지로 `{"type":"auth","token":"로그인 토큰"}` 전송. 로그인 사용자의 기록으로 저장되며, 화면에서 `{"type":"stop"}` 보내면 종료 |
+| POST /api/simulate | 한 세션을 분석. `user_id`를 포함해 저장하려면 Bearer 토큰이 필요하며, 토큰 소유자의 ID와 일치해야 함 |
+| GET /api/sessions (Bearer 토큰) | 로그인 사용자의 운동 기록 목록 |
+| GET /api/sessions/{id} (Bearer 토큰) | 로그인 사용자의 기록 1개 + 반복별 수축시간. 다른 사용자의 기록은 404 |
 | GET /api/real/trials, GET /api/scenarios | 공개 데이터 / 합성 시나리오 목록 |
 
 ## 확인
 저장소 루트에서 실행:
     cd emg-sim
-    python test_backend.py   # 사용자 → 분석 → 실시간 → DB 저장 → 기록 조회까지 한 번에
+    python test_backend.py   # 로그인, 기록 소유권, REST/WebSocket 저장 권한을 확인

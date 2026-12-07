@@ -9,7 +9,7 @@ export default function ProfilePage() {
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
-    apiSessions(user.id)
+    apiSessions()
       .then((d) => !cancelled && setCount(d.length))
       .catch(() => !cancelled && setCount(null));
     return () => {

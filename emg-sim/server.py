@@ -12,14 +12,12 @@ API
   POST /api/auth/login           {login_id, password}        로그인 → token
   GET  /api/auth/me              (Authorization: Bearer token) 지금 로그인한 사람
   POST /api/auth/logout
-  POST /api/users                {name}                 사용자 만들기
-  GET  /api/users
   GET  /api/real/trials                                 공개 데이터 목록
   GET  /api/scenarios                                   합성 시나리오 목록
-  POST /api/simulate             {...}                  세션 하나를 한 번에 분석 (user_id 주면 DB 저장)
-  WS   /ws/session?user_id=1&source=real&subject=3&load=1360&speed=1
+  POST /api/simulate             {...}                  세션 하나를 한 번에 분석 (user_id 포함 저장 시 Bearer token 필요)
+  WS   /ws/session?source=real&subject=3&load=1360&speed=1
                                                         실시간 측정 → 끝나면 DB 저장
-  GET  /api/sessions?user_id=1                          운동 기록 목록
+  GET  /api/sessions (Bearer token)                     내 운동 기록 목록
   GET  /api/sessions/{id}                               운동 기록 1개 (반복별 포함)
 
 실행:  python -m uvicorn server:app --port 8000
@@ -98,20 +96,6 @@ def calibrate(an: EmgAnalyzer, src: Source):
     return an.finish_calibration()
 
 
-def _user_or_404(user_id: int):
-    u = db.get_user(CON, user_id)
-    if not u:
-        raise HTTPException(404, f"{user_id}번 사용자가 없습니다.")
-    return u
-
-
-# ---------------------------------------------------------
-# 사용자 / 기록
-# ---------------------------------------------------------
-class NewUser(BaseModel):
-    name: str
-
-
 # ---------------------------------------------------------
 # 로그인
 # ---------------------------------------------------------
@@ -130,6 +114,13 @@ def _token(authorization: Optional[str]) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401, "로그인이 필요합니다.")
     return authorization[len("Bearer "):]
+
+
+def _require_user(authorization: Optional[str]) -> dict:
+    user = db.user_by_token(CON, _token(authorization))
+    if not user:
+        raise HTTPException(401, "로그인이 만료되었습니다. 다시 로그인하세요.")
+    return user
 
 
 @app.post("/api/auth/signup")
@@ -153,10 +144,7 @@ def login(b: LoginBody):
 
 @app.get("/api/auth/me")
 def me(authorization: Optional[str] = Header(None)):
-    user = db.user_by_token(CON, _token(authorization))
-    if not user:
-        raise HTTPException(401, "로그인이 만료되었습니다. 다시 로그인하세요.")
-    return user
+    return _require_user(authorization)
 
 
 @app.post("/api/auth/logout")
@@ -171,27 +159,16 @@ def health():
             "exercises": list(EXERCISES)}
 
 
-@app.post("/api/users")
-def create_user(u: NewUser):
-    if not u.name.strip():
-        raise HTTPException(400, "이름을 입력하세요.")
-    return db.add_user(CON, u.name.strip())
-
-
-@app.get("/api/users")
-def users():
-    return db.list_users(CON)
-
-
 @app.get("/api/sessions")
-def sessions(user_id: int):
-    _user_or_404(user_id)
-    return db.list_sessions(CON, user_id)
+def sessions(authorization: Optional[str] = Header(None)):
+    user = _require_user(authorization)
+    return db.list_sessions(CON, user["id"])
 
 
 @app.get("/api/sessions/{session_id}")
-def session(session_id: int):
-    s = db.get_session(CON, session_id)
+def session(session_id: int, authorization: Optional[str] = Header(None)):
+    user = _require_user(authorization)
+    s = db.get_session(CON, session_id, user["id"])
     if not s:
         raise HTTPException(404, "기록이 없습니다.")
     return s
@@ -224,7 +201,12 @@ class SimRequest(BaseModel):
 
 
 @app.post("/api/simulate")
-def simulate(req: SimRequest):
+def simulate(req: SimRequest, authorization: Optional[str] = Header(None)):
+    user = None
+    if req.user_id is not None:
+        user = _require_user(authorization)
+        if req.user_id != user["id"]:
+            raise HTTPException(403, "다른 사용자의 계정으로 기록을 저장할 수 없습니다.")
     try:
         src = make_source(req.source, req.subject, req.load, req.scenario, req.seed)
     except ValueError as e:
@@ -245,9 +227,8 @@ def simulate(req: SimRequest):
         out["credit"] = DATA_CREDIT
     else:
         out["check"] = {"attempts": len(src.s.truth_reps)}
-    if req.user_id is not None:
-        _user_or_404(req.user_id)
-        sid = db.start_session(CON, req.user_id, "biceps_curl", req.source, req.target_reps, req.target_hold)
+    if user is not None:
+        sid = db.start_session(CON, user["id"], "biceps_curl", req.source, req.target_reps, req.target_hold)
         db.finish_session(CON, sid, res, an.final_reps(), req.target_reps)
         out["session_id"] = sid
     return out
@@ -257,7 +238,7 @@ def simulate(req: SimRequest):
 # 실시간 측정 (WebSocket) → 끝나면 DB 저장
 # ---------------------------------------------------------
 @app.websocket("/ws/session")
-async def ws_session(ws: WebSocket, user_id: int, source: str = "real", subject: int = 1, load: int = 0,
+async def ws_session(ws: WebSocket, source: str = "real", subject: int = 1, load: int = 0,
                      scenario: str = "normal", seed: int = 0, port: Optional[str] = None,
                      target_reps: int = 10, target_hold: float = 2.0, speed: float = 1.0):
     """
@@ -270,11 +251,21 @@ async def ws_session(ws: WebSocket, user_id: int, source: str = "real", subject:
       {"type":"stop"}   → 운동 끝내고 저장
     """
     await ws.accept()
+    try:
+        auth_message = await asyncio.wait_for(ws.receive_json(), timeout=10)
+    except (WebSocketDisconnect, asyncio.TimeoutError):
+        await ws.close(code=4401)
+        return
+    token = auth_message.get("token") if isinstance(auth_message, dict) and auth_message.get("type") == "auth" else None
+    user = db.user_by_token(CON, token) if isinstance(token, str) else None
+    if not user:
+        await ws.send_json({"type": "error", "message": "로그인이 필요하거나 로그인이 만료되었습니다."})
+        await ws.close(code=4401)
+        return
+    user_id = user["id"]
     if not (1 <= target_reps <= 100) or not (0 < target_hold <= 30):
         await ws.send_json({"type": "error", "message": "목표 횟수는 1~100, 목표 수축시간은 0~30초여야 합니다."})
         await ws.close(); return
-    if not db.get_user(CON, user_id):
-        await ws.send_json({"type": "error", "message": f"{user_id}번 사용자가 없습니다."}); await ws.close(); return
     try:
         src = make_source(source, subject, load, scenario, seed, port)
     except Exception as e:                                   # 포트 없음 등
