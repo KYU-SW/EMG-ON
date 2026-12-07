@@ -33,7 +33,7 @@ from typing import Literal, Optional
 import numpy as np
 from fastapi import FastAPI, Header, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from emg_sim import db
 from emg_sim.analysis import EmgAnalyzer
@@ -41,10 +41,21 @@ from emg_sim.real_data import LOADS, RealStore, angle_reps, match_reps
 from emg_sim.simulator import EXERCISES, SCENARIOS, scenario_info
 from emg_sim.source import CHUNK, RealDataSource, SerialSource, Source, SyntheticSource
 
+# 실시간 측정(WebSocket)에는 websockets 라이브러리가 꼭 필요하다. 없으면 켤 때 알려 준다.
+try:
+    import websockets  # noqa: F401
+    HAS_WS = True
+except ImportError:
+    HAS_WS = False
+    print("\n[경고] websockets 가 설치되어 있지 않아 실시간 측정이 연결되지 않습니다.\n"
+          "       서버를 끄고(Ctrl+C)  pip install websockets  후 다시 켜세요.\n")
+
 app = FastAPI(title="EMG:ON server")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],  # Vite 개발 서버
+    # 내 컴퓨터(localhost)에서 여는 화면이면 포트 번호와 상관없이 허용
+    # (5173 이 이미 쓰이고 있으면 Vite 가 5174, 5175 … 로 열리기 때문)
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_methods=["*"], allow_headers=["*"],
 )
 
@@ -156,7 +167,8 @@ def logout(authorization: Optional[str] = Header(None)):
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "real_data": REAL is not None, "db": db.DB_PATH, "exercises": list(EXERCISES)}
+    return {"ok": True, "realtime_ws": HAS_WS, "real_data": REAL is not None, "db": db.DB_PATH,
+            "exercises": list(EXERCISES)}
 
 
 @app.post("/api/users")
@@ -207,8 +219,8 @@ class SimRequest(BaseModel):
     scenario: str = "normal"
     seed: int = 0
     user_id: Optional[int] = None
-    target_reps: int = 10
-    target_hold: float = 2.0
+    target_reps: int = Field(10, ge=1, le=100)       # 목표 횟수 1~100
+    target_hold: float = Field(2.0, gt=0, le=30)     # 목표 수축시간(초)
 
 
 @app.post("/api/simulate")
@@ -218,14 +230,17 @@ def simulate(req: SimRequest):
     except ValueError as e:
         raise HTTPException(400, str(e))
     an = EmgAnalyzer(input_units=src.units)
-    calibrate(an, src)
+    try:
+        calibrate(an, src)
+    except ValueError as e:                                   # 기준 수축이 너무 약함 등
+        raise HTTPException(400, str(e))
     for c in src.chunks("exercise"):
         an.feed(c)
     res = an.session_result()
     out = {"source": req.source, "result": res}
     if req.source == "real":
         truth = angle_reps(src.trial.angle)
-        tp, fp, fn = match_reps([r for r in an.reps if r.valid], truth)
+        tp, fp, fn = match_reps(an.final_reps(), truth)
         out["check"] = {"angle_reps": len(truth), "matched": tp, "extra": fp, "missed": fn}
         out["credit"] = DATA_CREDIT
     else:
@@ -233,7 +248,7 @@ def simulate(req: SimRequest):
     if req.user_id is not None:
         _user_or_404(req.user_id)
         sid = db.start_session(CON, req.user_id, "biceps_curl", req.source, req.target_reps, req.target_hold)
-        db.finish_session(CON, sid, res, [r for r in an.reps if r.valid], req.target_reps)
+        db.finish_session(CON, sid, res, an.final_reps(), req.target_reps)
         out["session_id"] = sid
     return out
 
@@ -255,6 +270,9 @@ async def ws_session(ws: WebSocket, user_id: int, source: str = "real", subject:
       {"type":"stop"}   → 운동 끝내고 저장
     """
     await ws.accept()
+    if not (1 <= target_reps <= 100) or not (0 < target_hold <= 30):
+        await ws.send_json({"type": "error", "message": "목표 횟수는 1~100, 목표 수축시간은 0~30초여야 합니다."})
+        await ws.close(); return
     if not db.get_user(CON, user_id):
         await ws.send_json({"type": "error", "message": f"{user_id}번 사용자가 없습니다."}); await ws.close(); return
     try:
@@ -278,6 +296,7 @@ async def ws_session(ws: WebSocket, user_id: int, source: str = "real", subject:
     delay = 0.0 if source == "serial" else CHUNK / 1000 / max(0.1, min(speed, 50.0))
     an = EmgAnalyzer(input_units=src.units)
     sid = None
+    saved = False
     try:
         # 1) 개인별 기준값
         if src.preset_calibration:
@@ -295,7 +314,9 @@ async def ws_session(ws: WebSocket, user_id: int, source: str = "real", subject:
                     await asyncio.sleep(delay)
             cal = an.finish_calibration()
         db.save_calibration(CON, user_id, cal.base_uv, cal.ref_uv, source)
-        await ws.send_json({"type": "calibration", "phase": "done"})
+        # 화면 그래프의 '수축 기준선' 위치 (기준 수축 대비 %)
+        await ws.send_json({"type": "calibration", "phase": "done",
+                            "thr_pct": round(cal.thr_on / cal.ref_uv * 100, 1)})
 
         # 2) 운동
         sid = db.start_session(CON, user_id, "biceps_curl", source, target_reps, target_hold)
@@ -312,17 +333,26 @@ async def ws_session(ws: WebSocket, user_id: int, source: str = "real", subject:
 
         # 3) 결과 저장
         res = an.session_result()
-        db.finish_session(CON, sid, res, [r for r in an.reps if r.valid], target_reps)
+        db.finish_session(CON, sid, res, an.final_reps(), target_reps)
+        saved = True
         await ws.send_json({"type": "result", "session_id": sid, "result": res})
         await ws.close()
     except WebSocketDisconnect:
-        if sid is not None and an.cal is not None:          # 화면이 끊겨도 지금까지 한 건 저장
-            db.finish_session(CON, sid, an.session_result(), [r for r in an.reps if r.valid], target_reps)
+        pass
     except Exception as e:
         try:
             await ws.send_json({"type": "error", "message": str(e)}); await ws.close()
         except Exception:
             pass
     finally:
+        # 화면이 끊기거나 오류가 나도: 운동을 시작했으면 지금까지 한 것을 저장, 시작 전이면 기록을 남기지 않음
+        if sid is not None and not saved:
+            try:
+                if an.final_reps():
+                    db.finish_session(CON, sid, an.session_result(), an.final_reps(), target_reps)
+                else:
+                    db.discard_session(CON, sid)
+            except Exception:
+                db.discard_session(CON, sid)
         listener.cancel()
         src.close()

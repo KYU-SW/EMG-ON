@@ -1,8 +1,0 @@
-fastapi
-uvicorn
-websockets
-numpy
-scipy
-pydantic
-pyserial
-httpx

@@ -26,6 +26,9 @@ OFF_FRAC = 0.10          # 10% 밑으로 내려가면 "수축 끝" (떨림 방�
 MIN_ACTIVE_SEC = 0.5     # 이보다 짧은 활성은 반복으로 세지 않음 (순간 잡음 제외)
 MIN_REST_FOR_SPLIT = 0.15  # 이보다 짧게 끊기면 같은 수축으로 이어 붙임
 NOISE_SIGMA_K = 6.0      # 기준 임계값이 기저 잡음보다 최소 이만큼은 높아야 함
+SPLIT_RATIO = 1.7        # 보통 수축의 1.7배 이상 길면 쪼갬 (공개 데이터 train 으로 고른 값, None = 안 쪼갬)
+MIN_REPS_FOR_SPLIT = 3   # 보통 수축 길이를 알려면 최소 이만큼 반복이 있어야 함
+ADC_MAX = 1023
 
 
 @dataclass
@@ -35,6 +38,7 @@ class Rep:
     hold: float           # 수축 유지시간 = end - start
     level: float          # 이 반복의 평균 활성도 (기준 수축 대비 %)
     valid: bool
+    env: Optional[np.ndarray] = field(default=None, repr=False, compare=False)  # 이 반복의 포락선(100 Hz)
 
 
 @dataclass
@@ -53,6 +57,7 @@ class Params:
     off_frac: float = OFF_FRAC
     min_active_sec: float = MIN_ACTIVE_SEC
     merge_gap_sec: float = MIN_REST_FOR_SPLIT
+    split_ratio: Optional[float] = SPLIT_RATIO
 
 
 class EmgAnalyzer:
@@ -68,6 +73,8 @@ class EmgAnalyzer:
         self._sq_sum = 0.0
         self._pos = 0
         self.n = 0                              # 처리한 샘플 수
+        self.signal = "ok"                      # 신호 상태: ok / flat(신호 없음) / saturated(너무 큼) / broken
+        self._finalized = False
 
         self.cal: Optional[Calibration] = None
         self._cal_rest: List[float] = []
@@ -84,7 +91,19 @@ class EmgAnalyzer:
 
     # ---------- 1. 신호 → 포락선 ----------
     def _envelope(self, counts: np.ndarray) -> np.ndarray:
-        x = counts_to_uv(counts) if self.input_units == "counts" else np.asarray(counts, float)
+        counts = np.asarray(counts)
+        if counts.size == 0:
+            return np.zeros(0)
+        if self.input_units == "counts":
+            sat = np.mean((counts <= 0) | (counts >= ADC_MAX))
+            self.signal = "saturated" if sat > 0.01 else ("flat" if np.ptp(counts) == 0 else "ok")
+            x = counts_to_uv(counts)
+        else:
+            x = counts.astype(float)
+            self.signal = "flat" if np.nanmax(x) == np.nanmin(x) else "ok"
+        if not np.all(np.isfinite(x)):                       # 깨진 값(NaN 등)은 0 으로 (합계가 망가지지 않게)
+            x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+            self.signal = "broken"
         if self._zi is None:
             self._zi = sosfilt_zi(self.sos) * x[0] * 0.0
         y, self._zi = sosfilt(self.sos, x, zi=self._zi)       # 20~450 Hz 대역통과 (실시간용 인과 필터)
@@ -122,6 +141,9 @@ class EmgAnalyzer:
         span = ref_level - base
         if span <= 0:
             raise ValueError("기준 수축이 안정 상태보다 크지 않습니다. 센서 부착을 확인하세요.")
+        # 기준 수축이 잡음과 구분될 만큼 커야 한다 (힘을 안 줬거나 센서가 떨어진 경우 막기)
+        if ref_level < 2.0 * base or span < 2 * NOISE_SIGMA_K * noise_sd:
+            raise ValueError("기준 수축이 너무 약합니다. 힘을 더 주고 다시 측정하세요.")
         return self.set_calibration(base, ref_level, noise_sd)
 
     def set_calibration(self, base: float, ref_level: float, noise_sd: float = 0.0) -> Calibration:
@@ -172,13 +194,17 @@ class EmgAnalyzer:
         level_pct = max((level - c.base_uv) / span * 100.0, 0.0)
         valid = dur >= self.p.min_active_sec
         # 바로 앞 수축과 너무 짧게 끊겼으면 같은 수축으로 합친다 (신호 떨림 보정)
+        step = max(1, self.fs // 100)
+        env = np.asarray(self._cur_levels[::step], float)
         if valid and self.reps and self.reps[-1].valid and \
            (start_n / self.fs - self.reps[-1].end) < self.p.merge_gap_sec:
             prev = self.reps[-1]
+            gap = int(round((start_n / self.fs - prev.end) * 100))
+            prev.env = np.concatenate([prev.env, np.full(max(gap, 0), c.thr_off), env])
             prev.end = end_n / self.fs
             prev.hold = prev.end - prev.start
             return
-        rep = Rep(start_n / self.fs, end_n / self.fs, dur, level_pct, valid)
+        rep = Rep(start_n / self.fs, end_n / self.fs, dur, level_pct, valid, env)
         if valid and self.reps:
             last_valid = [r for r in self.reps if r.valid]
             if last_valid:
@@ -197,12 +223,63 @@ class EmgAnalyzer:
             "holdSec": round(hold_sec, 2),
             "restSec": round(rest_sec, 2),
             "t": round(t, 2),
+            "signal": self.signal,
         }
 
     # ---------- 5. 세션 결과 (recommend.ts 의 SessionResult 와 같은 키) ----------
-    def session_result(self) -> dict:
+    def _split_long(self):
+        """쉬지 않고 이어서 하면 두 번이 한 번으로 합쳐진다.
+        보통 수축(중앙값)보다 split_ratio 배 이상 긴 수축은, 포락선이 가장 낮아지는 곳에서 나눈다."""
+        r = self.p.split_ratio
+        valid = [x for x in self.reps if x.valid]
+        if not r or len(valid) < MIN_REPS_FOR_SPLIT:
+            return
+        med = float(np.median([x.hold for x in valid]))
+        gaps = [max(q.start - p.end, 0.0) for p, q in zip(valid[:-1], valid[1:])]
+        rest_med = float(np.median(gaps)) if gaps else 0.0     # 합쳐진 수축 안에는 '쉬었어야 할 시간'도 들어 있음
+        c = self.cal
+        span = c.ref_uv - c.base_uv
+        out = []
+        for rep in self.reps:
+            if not rep.valid or rep.hold < r * med or rep.env is None or len(rep.env) < 4:
+                out.append(rep)
+                continue
+            k = max(2, int(round((rep.hold + rest_med) / (med + rest_med))))   # 몇 번이 합쳐졌는지 = 길이 ÷ (수축+쉼) 한 주기
+            n = len(rep.env)
+            cuts, lo = [], 0
+            for j in range(1, k):                              # 고르게 나눈 위치 근처에서 가장 낮은 곳
+                guess = int(n * j / k)
+                w = max(2, int(0.35 * med * 100))
+                a, b = max(lo + 1, guess - w), min(n - 1, guess + w)
+                if b <= a:
+                    continue
+                cut = a + int(np.argmin(rep.env[a:b]))
+                cuts.append(cut)
+                lo = cut
+            edges = [0] + cuts + [n]
+            for a, b in zip(edges[:-1], edges[1:]):
+                part = rep.env[a:b]
+                lvl = max((float(np.median(part)) - c.base_uv) / span * 100.0, 0.0) if len(part) else 0.0
+                st, en = rep.start + a / 100, rep.start + b / 100
+                out.append(Rep(st, en, en - st, lvl, True, part))
+        self.reps = out
+
+    def _finalize(self):
+        if self._finalized:
+            return
         if self.active:                                        # 끝났는데 수축 중이면 마무리
             self._close_rep(self.n)
+        self._split_long()
+        valid = [r for r in self.reps if r.valid]               # 이완시간을 다시 계산 (쪼갠 경우 반영)
+        self.rest_gaps = [max(b.start - a.end, 0.0) for a, b in zip(valid[:-1], valid[1:])]
+        self._finalized = True
+
+    def final_reps(self) -> list:
+        self._finalize()
+        return [r for r in self.reps if r.valid]
+
+    def session_result(self) -> dict:
+        self._finalize()
         valid = [r for r in self.reps if r.valid]
         n = len(valid)
         holds = [round(r.hold, 2) for r in valid]
